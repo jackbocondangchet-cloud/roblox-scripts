@@ -1,0 +1,174 @@
+PALOFSC:
+-- SCP Tele-Kill Ring v1.1 - Direct Script (No Pastebin / No Loadstring)
+-- Keyless, Real Executor Safe
+-- Fixes: removed external URL dependency (Pastebin blocked by Cloudflare/Executor),
+-- wrapped GUI creation in pcall with CoreGui fallback, forced high DisplayOrder,
+-- centered screen position, added console prints for diagnostics,
+-- fixed SCP detection and script locking with pcall guards.
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local Workspace = game:GetService("Workspace")
+local LP = Players.LocalPlayer
+local pg = LP:WaitForChild("PlayerGui")
+local Camera = Workspace.CurrentCamera
+
+-- Clean old GUIs
+for _, name in ipairs({"SCP_TeleRing_V1", "SCP_TeleRing_V11", "FindAnomaly_Menu_V3", "FindAnomaly_V21", "AnomalyFinder_GUI"}) do
+    for _, parent in ipairs({pg, CoreGui}) do
+        local old = parent:FindFirstChild(name)
+        if old then old:Destroy() end
+    end
+end
+
+-- Config
+local CFG = {
+    enabled = true,
+    radius = 12,
+    heightOffset = 0,
+    lockAnchored = true,
+    freezeHumanoid = true,
+    disableScripts = true,
+    continuousLock = true,
+    fireTools = true,
+    fireRate = 0.12,
+    keyToggle = Enum.KeyCode.F,
+    keyTeleport = Enum.KeyCode.G,
+    version = "1.1"
+}
+
+-- Create GUI (protected)
+local sg = Instance.new("ScreenGui")
+sg.Name = "SCP_TeleRing_V11"
+sg.ResetOnSpawn = false
+sg.Enabled = true
+sg.DisplayOrder = 2147483647
+sg.IgnoreGuiInset = true
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parented = pcall(function() sg.Parent = pg end)
+if not parented or not sg.Parent then
+    pcall(function() sg.Parent = CoreGui end)
+end
+print("[SCP TeleRing] GUI Parent:", sg.Parent)
+
+local frame = Instance.new("Frame")
+frame.Name = "Main"
+frame.Size = UDim2.new(0, 280, 0, 150)
+frame.Position = UDim2.new(0.5, -140, 0.5, -75)
+frame.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Visible = true
+frame.ZIndex = 100
+frame.Parent = sg
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 30)
+title.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
+title.BorderSizePixel = 0
+title.Text = "SCP Tele-Kill Ring v" .. CFG.version
+title.TextColor3 = Color3.fromRGB(255, 60, 60)
+title.TextSize = 12
+title.Font = Enum.Font.GothamBold
+title.ZIndex = 101
+title.Parent = frame
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 10)
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -20, 0, 40)
+status.Position = UDim2.new(0, 10, 0, 34)
+status.BackgroundTransparency = 1
+status.Text = "SCP locked: 0 | [F] Toggle"
+status.TextColor3 = Color3.fromRGB(140, 220, 255)
+status.TextSize = 11
+status.Font = Enum.Font.Gotham
+status.TextWrapped = true
+status.ZIndex = 101
+status.Parent = frame
+
+local btnToggle = Instance.new("TextButton")
+btnToggle.Size = UDim2.new(0.48, -14, 0, 30)
+btnToggle.Position = UDim2.new(0, 10, 0, 82)
+btnToggle.BackgroundColor3 = Color3.fromRGB(65, 105, 225)
+btnToggle.BorderSizePixel = 0
+btnToggle.Text = "LOCK: ON"
+btnToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+btnToggle.TextSize = 11
+btnToggle.Font = Enum.Font.GothamBold
+btnToggle.ZIndex = 101
+btnToggle.Parent = frame
+Instance.new("UICorner", btnToggle).CornerRadius = UDim.new(0, 6)
+
+local btnTp = Instance.new("TextButton")
+btnTp.Size = UDim2.new(0.48, -14, 0, 30)
+btnTp.Position = UDim2.new(0.52, 4, 0, 82)
+btnTp.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+btnTp.BorderSizePixel = 0
+btnTp.Text = "PULL NOW [G]"
+btnTp.TextColor3 = Color3.fromRGB(255, 255, 255)
+btnTp.TextSize = 11
+btnTp.Font = Enum.Font.GothamBold
+btnTp.ZIndex = 101
+btnTp.Parent = frame
+Instance.new("UICorner", btnTp).CornerRadius = UDim.new(0, 6)
+
+-- State
+local lockedChars = {}
+local origProps = {}
+local lastFire = 0
+
+local function isSCP(pl)
+    local char = pl.Character
+    if not char then return false end
+    local scpFolder = Workspace:FindFirstChild("SCPs") or Workspace:FindFirstChild("SCP") or Workspace:FindFirstChild("Characters")
+    if scpFolder and char:IsDescendantOf(scpFolder) then return true end
+    local nameLower = string.lower(pl.Name) .. " " .. string.lower(char.Name)
+    if nameLower:find("scp") then return true end
+    for _, obj in ipairs(char:GetDescendants()) do
+        local n = string.lower(obj.Name)
+        if n:find("scp") or n:find("role") or n:find("class") then
+            if obj:IsA("StringValue") or obj:IsA("ObjectValue") then
+                local val = string.lower(tostring(obj.Value))
+                if val:find("scp") then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function disableCharScripts(char)
+    if not CFG.disableScripts then return end
+    for _, obj in ipairs(char:GetDescendants()) do
+        if obj:IsA("Script") or obj:IsA("LocalScript") then
+            pcall(function()
+                if origProps[obj] == nil then origProps[obj] = obj.Enabled end
+                obj.Enabled = false
+            end)
+        end
+    end
+end
+
+local function lockChar(pl, index, total)
+    local char = pl.Character
+    if not char then return end
+    local myHRP = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not myHRP then return end
+
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    local angle = (index / math.max(total, 1)) * math.pi * 2
+    local offset = Vector3.new(math.cos(angle) * CFG.radius, CFG.heightOffset, math.sin(angle) * CFG.radius)
+    local targetPos = myHRP.Position + offset
+
+    pcall(function()
+        hrp.CFrame = CFrame.new(targetPos, myHRP.Position)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.Assembly
